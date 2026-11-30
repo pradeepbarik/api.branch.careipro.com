@@ -7,6 +7,7 @@ import { parameterMissingResponse, successResponse, unauthorizedResponse, servic
 import { uploadFileToServer, deleteFile } from '../../services/file-upload';
 import { cleanString } from '../../helper/index';
 import { categoryDetailsModel } from '../../mongo-schema/coll_category_details';
+import { CategoryCityContentModel } from '../../mongo-schema/coll_category_city_content';
 
 const requestParams = {
     getSpecialists: Joi.object({
@@ -65,6 +66,25 @@ const requestParams = {
         answer: Joi.string().required(),
         state: Joi.string().optional().allow(''),
         city: Joi.string().optional().allow(''),
+    }),
+    saveCategoryCityContent: Joi.object({
+        cat_id: Joi.number().required(),
+        intro: Joi.string().trim().allow('').max(5000).default(''),
+        conditions: Joi.array().max(50).items(Joi.object({
+            name: Joi.string().trim().required().max(120),
+            description: Joi.string().trim().allow('').max(500).default(''),
+            //a site path or an http(s) url, nothing else ends up in an href
+            link: Joi.string().trim().allow('').max(500)
+                .pattern(/^(\/[^\s]*|https?:\/\/[^\s]+)$/)
+                .messages({ 'string.pattern.base': 'A condition link must start with / or http(s)://' })
+                .default(''),
+        })).default([]),
+        procedures: Joi.array().max(50).items(Joi.object({
+            name: Joi.string().trim().required().max(120),
+            price_min: Joi.number().min(0).default(0),
+            price_max: Joi.number().min(0).default(0),
+            note: Joi.string().trim().allow('').max(300).default(''),
+        })).default([]),
     })
 }
 const categoriesController = {
@@ -301,7 +321,13 @@ const categoriesController = {
                 parameterMissingResponse(validation.error.details[0].message, res);
                 return;
             }
-            categoryDetailsModel.findOneAndUpdate({ cat_id: body.cat_id, "faqs._id": body.faq_id }, { $set: { "faqs.$.question": body.question, "faqs.$.answer": body.answer, "faqs.$.state": body.state.toLowerCase(), "faqs.$.city": body.city.toLowerCase() } }, { new: true }).then((doc: any) => {
+            /* state and city are only written when the request sends them. the admin's edit form
+               used to send neither, and body.state.toLowerCase() on undefined threw, so every edit
+               failed with "something went wrong" */
+            const faqSet: Record<string, string> = { "faqs.$.question": body.question, "faqs.$.answer": body.answer };
+            if (typeof body.state === "string") faqSet["faqs.$.state"] = body.state.toLowerCase();
+            if (typeof body.city === "string") faqSet["faqs.$.city"] = body.city.toLowerCase();
+            categoryDetailsModel.findOneAndUpdate({ cat_id: body.cat_id, "faqs._id": body.faq_id }, { $set: faqSet }, { new: true }).then((doc: any) => {
                 res.json(successResponse({}, "FAQ updated successfully"));
             }).catch((err) => {
                 internalServerError("something went wrong", res);
@@ -402,6 +428,63 @@ const categoriesController = {
         }).catch((err) => {
             internalServerError("something went wrong", res);
         })
+    },
+    /* the city content of one category, for the logged in branch's own city. the city comes from
+       the token, never from the request, so a branch can only read and write its own city */
+    getCategoryCityContent: async (req: Request, res: Response) => {
+        const { query }: { query: any } = req;
+        const { tokenInfo } = res.locals;
+        if (typeof tokenInfo === 'undefined') {
+            unauthorizedResponse("permission denied! Please login to access", res);
+            return
+        }
+        const cat_id = parseInt(query.cat_id);
+        if (!cat_id) {
+            parameterMissingResponse("cat_id is required", res);
+            return;
+        }
+        const city = (tokenInfo.bd || "").toLowerCase();
+        const doc = await CategoryCityContentModel.findOne({ cat_id, city }).lean().exec();
+        res.json(successResponse({
+            city,
+            state: (tokenInfo.bs || "").toLowerCase(),
+            intro: doc?.intro || "",
+            conditions: doc?.conditions || [],
+            procedures: doc?.procedures || [],
+            updatedAt: doc?.updatedAt || null,
+        }, "Success"));
+    },
+    saveCategoryCityContent: async (req: Request, res: Response) => {
+        const { body }: { body: any } = req;
+        const { tokenInfo, emp_info } = res.locals;
+        if (typeof tokenInfo === 'undefined') {
+            unauthorizedResponse("permission denied! Please login to access", res);
+            return
+        }
+        const validation: ValidationResult = requestParams.saveCategoryCityContent.validate(body, { stripUnknown: true });
+        if (validation.error) {
+            parameterMissingResponse(validation.error.details[0].message, res);
+            return;
+        }
+        const value = validation.value;
+        const city = (tokenInfo.bd || "").toLowerCase();
+        const state = (tokenInfo.bs || "").toLowerCase();
+        if (!city) {
+            parameterMissingResponse("your login has no branch city", res);
+            return;
+        }
+        //a price range written the wrong way round is still the same range
+        const procedures = value.procedures.map((p: any) => {
+            const [min, max] = p.price_min && p.price_max && p.price_min > p.price_max ? [p.price_max, p.price_min] : [p.price_min, p.price_max];
+            return { ...p, price_min: min, price_max: max };
+        });
+        /* upsert so the first save for a category in a city creates the document */
+        await CategoryCityContentModel.findOneAndUpdate(
+            { cat_id: value.cat_id, city },
+            { $set: { state, intro: value.intro, conditions: value.conditions, procedures, updated_by: emp_info?.id } },
+            { upsert: true }
+        ).exec();
+        res.json(successResponse({}, "City content saved"));
     }
 }
 export default categoriesController;

@@ -27,6 +27,9 @@ settingsRoutes.post('/categories',[apiRateLimit(3,20),parseFormData],handelError
 settingsRoutes.post('/update-category-setting',[apiRateLimit(3,20)],handelError(categoriesController.updateCategorySetting));
 settingsRoutes.post('/category-faq',[apiRateLimit(2,2)],handelError(categoriesController.addCategoryFaq));
 settingsRoutes.get('/category-faq',[apiRateLimit(2,2)],handelError(categoriesController.getCategoryFaq));
+//intro, conditions and procedures a category's listing page shows for the branch's own city
+settingsRoutes.get('/category-city-content',[apiRateLimit(10,10)],handelError(categoriesController.getCategoryCityContent));
+settingsRoutes.post('/category-city-content',[apiRateLimit(3,10),employeeValidation(1)],handelError(categoriesController.saveCategoryCityContent));
 settingsRoutes.get("/page-settings",[apiRateLimit(20,20)],handelError(settingsController.getPageSettings));
 settingsRoutes.post("/page-settings",[apiRateLimit(1,5),employeeValidation(1)],handelError(settingsController.savePageSettings));
 settingsRoutes.get("/dynamic-pages",[apiRateLimit(1,1)],handelError(settingsController.getDynamicPagesList));
