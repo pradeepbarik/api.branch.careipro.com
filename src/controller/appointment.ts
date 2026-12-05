@@ -1,20 +1,49 @@
 import { Request, Response } from 'express';
+import { randomBytes } from 'crypto';
 import { moment, get_current_datetime } from '../services/datetime';
 import { formatToDbTimeFromObj } from '../services/datetime';
 import { parameterMissingResponse, serviceNotAcceptable, successResponse, unauthorizedResponse } from '../services/response';
 import appointmentsModel from '../mongo-schema/coll_apoointments';
 import Joi, { ValidationResult } from 'joi';
 import {CipEncodeDecode} from '../services/encryption';
+import { sendJioSms } from '../services/jio-sms';
 const requestParams = {
     appointments: Joi.object({
         consult_date: Joi.string().allow(""),
         booking_date: Joi.string().allow(""),
+        // consultations strictly after this date (YYYY-MM-DD); used by the "future consultations" tab
+        consult_after: Joi.string().allow(""),
+    }),
+    patientHistory: Joi.object({
+        patient_mobile: Joi.string().pattern(/^\+?[0-9]{6,15}$/).required(),
     }),
     appointmentsDashboard: Joi.object({
         from_date: Joi.string().required(),
         to_date: Joi.string().required(),
-    })
+    }),
+    rebookSmsContent: Joi.object({
+        booking_id: Joi.number().required(),
+    }),
+    sendRebookSms: Joi.object({
+        booking_id: Joi.number().required(),
+        mobile: Joi.string().pattern(/^[0-9]{10}$/).required(),
+    }),
 }
+/** DLT-registered "book appointment link" template (sms_template_library id=2) - two {#var#} slots: doctor name, then short-url code */
+const REBOOK_SMS_TEMPLATE = {
+    dlt_template_id: '1277179647697588095',
+    sender_id: 'CIPMSG',
+};
+/** booking columns returned to the branch appointments page (list + patient history) */
+const BOOKING_LIST_COLUMNS = "id,today_booking_id,userid,user_type,patient_id,case_id,doctor_id,clinic_id,servicelocation_id,patient_name,patient_mobile,patient_email,patient_address,patient_age,patient_gender,patient_extra_info,booked_through,booking_charge,service_charge,total_amount,booking_time,consult_date,status,payment_status,payment_method,cancelled_time,booking_cancel_reason,ask_for_feedback,city,follow_up_status,follow_up_log,pre_paid_amount,merchant,device,doctor_name,clinic_name,booked_by_user_name,booked_by_user_mobile";
+const PATIENT_HISTORY_LIMIT = 100;
+/**
+ * Wraps a booking select (aliased t1) so only this branch's clinics are returned, with clinic contact,
+ * review columns and the saved patient's code (patients.patient_code, e.g. PT000123) joined in.
+ * Adds one placeholder: the branch id.
+ */
+const withClinicAndReview = (bookingSql: string) =>
+    "select t1.*, pt.patient_code, clinics.name as clinic_name,clinics.clinic_mobno,clinics.clinic_alt_mobno,br.id as rev_id, br.rating, br.rating_date, br.review_date, br.experience, br.status as rating_status, br.review_tags, br.score from (" + bookingSql + ") as t1 join (select id,name,mobile as clinic_mobno,alt_mob_no as clinic_alt_mobno from clinics where branch_id=?) as clinics on t1.clinic_id=clinics.id left join booking_review as br on t1.id=br.booking_id left join patients as pt on t1.patient_id>0 and pt.id=t1.patient_id";
 /**
  * booking.status values the dashboard counts against. Kept in one place so the
  * mapping can be corrected without touching the queries.
@@ -57,6 +86,42 @@ const appointmentBookingCancellReason={
     "nearby_patient":{reason:"Patient location is nearby to clinic! Directly he can book appointment at clinic","booking_status":"patient_cancelled"},
     "duplicate_booking":{ reason: 'Duplicate Booking', booking_status: 'patient_cancelled' },
     "test_booking":{reason:"Test Booking","booking_status":"patient_cancelled"},
+}
+/** mirrors careipro.com/lib/helper/link.ts doctorDetailPageUrl - the pretty doctor-profile path staff share links from */
+const buildRebookLongUrl = (row: { state: string, city: string, business_type: string | null, seo_url: string, servicelocation_id: number, doctor_id: number, booking_id: number }) => {
+    const state = (row.state || '').toLowerCase().replace(" ", "-");
+    const city = (row.city || '').toLowerCase().replace(" ", "-");
+    const type = row.business_type && row.business_type !== 'DOCTOR' ? row.business_type.toLowerCase() : 'doctor';
+    const profilePath = `/${state}/${city}/${type}/${row.seo_url}-${row.servicelocation_id}`;
+    return `${profilePath}/book-appointment?action=rebook&doctor_id=${row.doctor_id}&service_loc_id=${row.servicelocation_id}&booking_id=${row.booking_id}`;
+}
+/**
+ * Builds (or reuses) the short_urls row for a cancelled booking's rebook link and fills the DLT
+ * template's two {#var#} slots with it. Scoped to the caller's own branch city so staff can't act
+ * on another branch's booking. Deterministic per booking (same url -> same scode), so repeat calls
+ * from "copy content" and the real send always carry identical text.
+ */
+const prepareRebookSms = async (booking_id: number, city: string): Promise<{ error?: string, message?: string, clinic_id?: number }> => {
+    let booking: any = await DB.get_row(
+        `select b.id as booking_id,b.status,b.doctor_id,b.servicelocation_id,b.clinic_id,b.city,b.doctor_name,d.seo_url,d.business_type,cl.state
+         from booking b join doctor d on d.id=b.doctor_id left join clinics cl on cl.id=b.clinic_id
+         where b.id=? and b.city=?`, [booking_id, city]
+    );
+    if (!booking) {
+        return { error: "Invalid booking info" };
+    }
+    if (booking.status !== "patient_cancelled" && booking.status !== "doctor_cancelled") {
+        return { error: "This appointment is not cancelled, so a rebook link can't be sent" };
+    }
+    const longUrl = buildRebookLongUrl(booking);
+    let existing: any = await DB.get_row("select scode from short_urls where url=? limit 1", [longUrl]);
+    let scode = existing?.scode;
+    if (!scode) {
+        scode = randomBytes(6).toString('base64url');
+        await DB.query("insert into short_urls set scode=?,url=?,create_time=?", [scode, longUrl, get_current_datetime()]);
+    }
+    const message = `Dear Customer,\n\nClick the link to book your appointment with Dr. ${booking.doctor_name}\nhttps://careipro.com/shturl?sc=${scode}\n\nThank you\nCareipro`;
+    return { message, clinic_id: booking.clinic_id };
 }
 const appointmentController = {
     moveMysqlToMongo: async (req: Request, res: Response) => {
@@ -241,7 +306,7 @@ const appointmentController = {
         if (!tokenInfo) {
             return unauthorizedResponse("Something went wrong", res)
         }
-        let sql = "select id,today_booking_id,userid,user_type,doctor_id,clinic_id,servicelocation_id,patient_name,patient_mobile,patient_address,patient_age,patient_gender,booked_through,booking_charge,service_charge,total_amount,booking_time,consult_date,status,payment_status,ask_for_feedback,city,follow_up_status,follow_up_log,pre_paid_amount,merchant,device,doctor_name,clinic_name,booked_by_user_name,booked_by_user_mobile from booking where city=? and vertical='DOCTOR'";
+        let sql = "select " + BOOKING_LIST_COLUMNS + " from booking where city=? and vertical='DOCTOR'";
         let conditions: Array<string | number> = [tokenInfo.bd];
         if (req.body.consult_date) {
             sql += " and date(consult_date)=?";
@@ -251,12 +316,34 @@ const appointmentController = {
             sql += " and date(booking_time)=?";
             conditions.push(req.body.booking_date);
         }
-        sql = "select t1.*, clinics.name as clinic_name,clinics.clinic_mobno,clinics.clinic_alt_mobno,br.id as rev_id, br.rating, br.rating_date, br.review_date, br.experience, br.status as rating_status, br.review_tags, br.score from (" + sql + ") as t1 join (select id,name,mobile as clinic_mobno,alt_mob_no as clinic_alt_mobno from clinics where branch_id=?) as clinics on t1.clinic_id=clinics.id left join booking_review as br on t1.id=br.booking_id";
-        conditions.push(tokenInfo.bid);
+        if (req.body.consult_after) {
+            sql += " and date(consult_date)>?";
+            conditions.push(req.body.consult_after);
+        }
+        sql = withClinicAndReview(sql);
         conditions.push(tokenInfo.bid);
         sql += " order by booking_time desc";
         let rows = await DB.get_rows(sql, conditions);
         return res.json(successResponse(rows, "Appointments list"))
+    },
+    /**
+     * Every booking made with this mobile number at this branch's clinics, newest consult first.
+     * A mobile can be shared by family members, so rows may carry different patient names.
+     */
+    getPatientHistory: async (req: Request, res: Response) => {
+        const validation: ValidationResult = requestParams.patientHistory.validate(req.query);
+        if (validation.error) {
+            parameterMissingResponse(validation.error.details[0].message, res);
+            return;
+        }
+        const { tokenInfo } = res.locals;
+        if (!tokenInfo) {
+            return unauthorizedResponse("Something went wrong", res)
+        }
+        let sql = "select " + BOOKING_LIST_COLUMNS + " from booking where patient_mobile=? and vertical='DOCTOR'";
+        sql = withClinicAndReview(sql) + " order by t1.consult_date desc, t1.booking_time desc limit " + PATIENT_HISTORY_LIMIT;
+        let rows = await DB.get_rows(sql, [req.query.patient_mobile as string, tokenInfo.bid]);
+        return res.json(successResponse(rows, "Patient history"))
     },
     getPatientSymptomRecord: async (req: Request, res: Response) => {
         const validation: ValidationResult = Joi.object({
@@ -516,6 +603,55 @@ const appointmentController = {
          DB.query("update booking set status=? where id=? limit 1", [booking_status, booking_id]);
          DB.query("update booking_detail set req_cancelled_by=?,req_cancelled_time=?,req_cancell_reason=? where booking_id=?", [emp_info.id, now, `${cancel_type}:${cancel_reason}`, booking_id]);
         return res.json(successResponse({}, "Booking cancelled successfully"));
+    },
+    /** builds the rebook-link SMS text for display/copy, without sending anything */
+    getRebookSmsContent: async (req: Request, res: Response) => {
+        const validation: ValidationResult = requestParams.rebookSmsContent.validate(req.body);
+        if (validation.error) {
+            parameterMissingResponse(validation.error.details[0].message, res);
+            return;
+        }
+        const { tokenInfo, emp_info } = res.locals;
+        if (!tokenInfo || !emp_info) {
+            return unauthorizedResponse("Something went wrong", res);
+        }
+        const result = await prepareRebookSms(req.body.booking_id, tokenInfo.bd);
+        if (result.error) {
+            return res.json(serviceNotAcceptable(result.error));
+        }
+        return res.json(successResponse({ message: result.message }, "Rebook SMS content generated"));
+    },
+    /** actually sends the rebook link to the mobile number staff typed in, via Jio, source='system' (no clinic SMS credit used) */
+    sendRebookSms: async (req: Request, res: Response) => {
+        const validation: ValidationResult = requestParams.sendRebookSms.validate(req.body);
+        if (validation.error) {
+            parameterMissingResponse(validation.error.details[0].message, res);
+            return;
+        }
+        const { tokenInfo, emp_info } = res.locals;
+        if (!tokenInfo || !emp_info) {
+            return unauthorizedResponse("Something went wrong", res);
+        }
+        const booking_id = req.body.booking_id;
+        const mobile = req.body.mobile;
+        const result = await prepareRebookSms(booking_id, tokenInfo.bd);
+        if (result.error || !result.message) {
+            return res.json(serviceNotAcceptable(result.error || "Something went wrong"));
+        }
+        const sendResult = await sendJioSms({
+            mobile,
+            message: result.message,
+            sms_type: 'T',
+            dlt_template_id: REBOOK_SMS_TEMPLATE.dlt_template_id,
+            sender_id: REBOOK_SMS_TEMPLATE.sender_id,
+            source: 'system',
+            source_user_id: result.clinic_id || 0,
+            tag: 'rebook_link_sms',
+        });
+        if (!sendResult.success) {
+            return res.json(serviceNotAcceptable(sendResult.error || "Could not send SMS"));
+        }
+        return res.json(successResponse({ message: result.message }, "Rebook link sent successfully"));
     }
 }
 export default appointmentController;

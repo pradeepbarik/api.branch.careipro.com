@@ -3,6 +3,7 @@ import {apiRateLimit,handelError,employeeValidation,checkUnderBranch,parseFormDa
 import appointmentController from '../controller/appointment';
 const AppointmentsRouter=Router();
 AppointmentsRouter.post("/appointments-list",[apiRateLimit(1,1)],handelError(appointmentController.getAppointmentsList));
+AppointmentsRouter.get("/patient-history",[apiRateLimit(5,10)],handelError(appointmentController.getPatientHistory));
 AppointmentsRouter.get("/patient-symptom-review",[apiRateLimit(1,1)],handelError(appointmentController.getPatientSymptomRecord));
 AppointmentsRouter.post("/add-patient-symptom-review",[employeeValidation(1)],handelError(appointmentController.addPatientSymptomReview));
 AppointmentsRouter.post("/update-patient-symptom-review",[employeeValidation(1)],handelError(appointmentController.updateSymptomReview));
@@ -12,4 +13,6 @@ AppointmentsRouter.post("/add-follow-up-log",[employeeValidation(1)],handelError
 AppointmentsRouter.get("/get-appointment-detail-url",[employeeValidation(1)],handelError(appointmentController.getAppointmentDetailUrl));
 AppointmentsRouter.post("/confirm-booking",[employeeValidation(1)],handelError(appointmentController.confirmBookingRequest));
 AppointmentsRouter.post("/cancel-booking",[employeeValidation(1)],handelError(appointmentController.cancellBookingRequest));
+AppointmentsRouter.post("/rebook-sms-content",[employeeValidation(1)],handelError(appointmentController.getRebookSmsContent));
+AppointmentsRouter.post("/send-rebook-sms",[employeeValidation(1),apiRateLimit(3,60)],handelError(appointmentController.sendRebookSms));
 export default AppointmentsRouter;
