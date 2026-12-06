@@ -188,7 +188,7 @@ const categoriesController = {
                     let new_path = `${specialist_icon_path}/${icon}`;
                     uploadFileToServer(oldPath, new_path).then(() => { });
                 }
-                if (row && row.icon && row.icon !== icon) {
+                if (icon && row && row.icon && row.icon !== icon) {
                     deleteFile(`${specialist_icon_path}/${row.icon}`);
                 }
                 res.json(successResponse({}, "Updated successfully"))

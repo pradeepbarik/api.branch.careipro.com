@@ -120,7 +120,10 @@ const prepareRebookSms = async (booking_id: number, city: string): Promise<{ err
         scode = randomBytes(6).toString('base64url');
         await DB.query("insert into short_urls set scode=?,url=?,create_time=?", [scode, longUrl, get_current_datetime()]);
     }
-    const message = `Dear Customer,\n\nClick the link to book your appointment with Dr. ${booking.doctor_name}\nhttps://careipro.com/shturl?sc=${scode}\n\nThank you\nCareipro`;
+    // booking.doctor_name is stored inconsistently (some rows already carry a "Dr." prefix), but the
+    // DLT-registered template text hardcodes "Dr. {#var#}", so strip any existing prefix first.
+    const bareDoctorName = booking.doctor_name.replace(/^dr\.?\s*/i, '');
+    const message = `Dear Customer,\n\nClick the link to book your appointment with Dr. ${bareDoctorName}\nhttps://careipro.com/shturl?sc=${scode}\n\nThank you\nCareipro`;
     return { message, clinic_id: booking.clinic_id };
 }
 const appointmentController = {
