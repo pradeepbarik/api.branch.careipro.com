@@ -3,7 +3,7 @@ import Joi, { ValidationResult } from 'joi';
 import path from 'path';
 import { parameterMissingResponse, successResponse, unauthorizedResponse, serviceNotAcceptable, internalServerError } from '../../services/response';
 import { banner_path, clinic_logo_path, doctor_logo_path, media_path } from '../../constants';
-import cliniModel, { getDoctors, getDoctorCompleteDetails, approveDoctor, changeDoctorActiveStatus, getClinicBanners, getClinicSpecialization, addClinicMedicines, getClinicMedicines, deleteClinicMedicine, updateClinicMedicine } from '../../model/clinic';
+import cliniModel, { getDoctors, getDoctorCompleteDetails, approveDoctor, changeDoctorActiveStatus, markDoctorProfileUpToDate, markClinicUpToDate, getClinicBanners, getClinicSpecialization, addClinicMedicines, getClinicMedicines, deleteClinicMedicine, updateClinicMedicine } from '../../model/clinic';
 import { addClinicStaff, staffList } from '../../model/clinic-staff';
 import doctorModel from '../../model/clinic/doctor';
 import { encrypt } from '../../services/encryption';
@@ -93,7 +93,13 @@ const requestParams = {
         sample_home_collection: Joi.number().allow(''),
         sample_home_collection_charge: Joi.number().allow(''),
         partner_with: Joi.string().allow(''),
-        established_year: Joi.number().allow('', null)
+        established_year: Joi.number().allow('', null),
+        /* goes straight onto the public pages as tel: links, so only digits and separators get
+           through, and the length is capped to the column so nothing is silently cut off */
+        display_contact_numbers: Joi.string().allow('').max(45).pattern(/^[0-9,\/ -]*$/).messages({
+            'string.pattern.base': 'Contact numbers may only contain digits, separated by a comma',
+            'string.max': 'Contact numbers must be 45 characters or less'
+        })
     }),
     saveClinicTiming: Joi.object({
         clinic_id: Joi.number().required(),
@@ -278,6 +284,12 @@ const requestParams = {
         prime_member_only_booking: Joi.number().valid(0, 1),
         home_visit: Joi.number().valid(0, 1),
         redirection_service_loc_id: Joi.number().allow(''),
+        /* goes straight onto the public page as tel: links, so only digits and separators get
+           through, and the length is capped to the column so nothing is silently cut off */
+        display_contact_numbers: Joi.string().allow('').max(45).pattern(/^[0-9,\/ -]*$/).messages({
+            'string.pattern.base': 'Contact numbers may only contain digits, separated by a comma',
+            'string.max': 'Contact numbers must be 45 characters or less'
+        }),
     }),
     updateDoctorWeeklyConsultingTiming: Joi.object({
         service_loc_id: Joi.number().allow(''),
@@ -409,24 +421,28 @@ const requestParams = {
             sms_to_patient: Joi.number().valid(true, false),
             patient_support_contact_no: Joi.string().allow(''),
             sms_to_vendor: Joi.number().valid(true, false),
+            vendor_contact_no: Joi.string().allow(''),
             watcher_emails: Joi.array().items(Joi.string())
         }),
         offline_booking: Joi.object({
             sms_to_patient: Joi.number().valid(true, false),
             patient_support_contact_no: Joi.string().allow(''),
             sms_to_vendor: Joi.number().valid(true, false),
+            vendor_contact_no: Joi.string().allow(''),
             watcher_emails: Joi.array().items(Joi.string())
         }),
         booking_request: Joi.object({
             sms_to_patient: Joi.number().valid(true, false),
             patient_support_contact_no: Joi.string().allow(''),
             sms_to_vendor: Joi.number().valid(true, false),
+            vendor_contact_no: Joi.string().allow(''),
             watcher_emails: Joi.array().items(Joi.string())
         }),
         send_enquiry: Joi.object({
             sms_to_patient: Joi.number().valid(true, false),
             patient_support_contact_no: Joi.string().allow(''),
             sms_to_vendor: Joi.number().valid(true, false),
+            vendor_contact_no: Joi.string().allow(''),
             watcher_emails: Joi.array().items(Joi.string())
         })
     }),
@@ -440,6 +456,14 @@ const requestParams = {
         doctor_id: Joi.number().required(),
         service_loc_id: Joi.number().required(),
         active: Joi.number().required()
+    }),
+    markDoctorProfileUpToDate: Joi.object({
+        clinic_id: Joi.number().required(),
+        doctor_id: Joi.number().required(),
+        service_loc_id: Joi.number().required()
+    }),
+    markClinicUpToDate: Joi.object({
+        clinic_id: Joi.number().required()
     }),
     clinicBanners: Joi.object({
         clinic_id: Joi.number().required(),
@@ -777,6 +801,7 @@ const clinicController = {
             sample_home_collection_charge: body.sample_home_collection_charge,
             partner_with: body.partner_with,
             established_year: body.established_year,
+            display_contact_numbers: body.display_contact_numbers,
         }
         if (typeof body.enable_enquiry !== "undefined") {
             postdata.enable_enquiry = body.enable_enquiry;
@@ -1342,6 +1367,36 @@ const clinicController = {
             service_location_id: body.service_loc_id,
             clinic_id: body.clinic_id,
             active: parseInt(body.active),
+            emp_info: emp_info
+        });
+        res.status(result.code).json(result);
+    },
+    markDoctorProfileUpToDate: async (req: Request, res: Response) => {
+        const { body }: { body: any } = req;
+        const validation: ValidationResult = requestParams.markDoctorProfileUpToDate.validate(body);
+        const { tokenInfo, emp_info } = res.locals;
+        if (validation.error || typeof tokenInfo === 'undefined' || typeof emp_info === 'undefined') {
+            parameterMissingResponse(validation.error ? validation.error.details[0].message : "something went wrong! Please logout and login again", res);
+            return;
+        }
+        let result = await markDoctorProfileUpToDate({
+            doctor_id: body.doctor_id,
+            service_location_id: body.service_loc_id,
+            clinic_id: body.clinic_id,
+            emp_info: emp_info
+        });
+        res.status(result.code).json(result);
+    },
+    markClinicUpToDate: async (req: Request, res: Response) => {
+        const { body }: { body: any } = req;
+        const validation: ValidationResult = requestParams.markClinicUpToDate.validate(body);
+        const { tokenInfo, emp_info } = res.locals;
+        if (validation.error || typeof tokenInfo === 'undefined' || typeof emp_info === 'undefined') {
+            parameterMissingResponse(validation.error ? validation.error.details[0].message : "something went wrong! Please logout and login again", res);
+            return;
+        }
+        let result = await markClinicUpToDate({
+            clinic_id: body.clinic_id,
             emp_info: emp_info
         });
         res.status(result.code).json(result);

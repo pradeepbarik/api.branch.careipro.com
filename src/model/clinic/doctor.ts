@@ -1,6 +1,7 @@
 import { successResponse, parameterMissingResponse, serviceNotAcceptable } from '../../services/response';
 import { TUpdateDoctorBasicInfoParams } from '../../types/clinic';
 import doctorSettingsMongoModel from '../../mongo-schema/coll_doctor_settings';
+import { clearDoctorDetailCache } from '../../services/cache-file';
 const doctorModel = {
     getDoctorBasicInfo: async (doctor_id: number, clinic_id: number) => {
         let row: any = await DB.get_row("select t1.*,ROUND(t2.service_charge) as service_charge,t2.site_service_charge,t3.other_information from (select id as doctor_id,name,gender,experience,image,position,description,active,display_order_for_clinic,registration_no,category,qualification_disp,city,partner_type,business_type,specialty,branded_hospital from doctor where id=? and clinic_id=?) as t1 join (select doctor_id,service_charge,site_service_charge from doctor_service_location where doctor_id=? and clinic_id=? limit 1) as t2 on t1.doctor_id=t2.doctor_id left join (select doctor_id,other_information from doctor_detail where doctor_id=?) as t3 on t1.doctor_id=t3.doctor_id", [doctor_id, clinic_id, doctor_id, clinic_id, doctor_id, doctor_id]);
@@ -272,8 +273,8 @@ const doctorModel = {
         return successResponse(rows);
     },
     getDoctorSettings: async (doctor_id: number, clinic_id: number, service_loc_id: number) => {
-        let q = `select t1.availability,t1.slno_type,t1.site_service_charge,t1.home_visit,t2.* from (
-            SELECT id,availability,slno_type,site_service_charge,home_visit FROM doctor_service_location where id=? and doctor_id=? and clinic_id=?
+        let q = `select t1.availability,t1.slno_type,t1.site_service_charge,t1.home_visit,t1.display_contact_numbers,t2.* from (
+            SELECT id,availability,slno_type,site_service_charge,home_visit,display_contact_numbers FROM doctor_service_location where id=? and doctor_id=? and clinic_id=?
             ) as t1 left join (
             select id as service_loc_setting_id,service_location_id,payment_type,advance_booking_enable,rule,emergency_booking_close,booking_close_message,book_by,auto_fill,auto_fill_by,cash_recived_mode,show_group_name_while_booking,appointment_book_mode,allow_booking_request,slot_allocation_mode,enable_enquiry,show_similar_business,display_consulting_timing,display_booking_timing,show_patients_feedback,consulting_timing_messages,partial_payment_amount_while_booking as token_amount,prime_member_only_booking,redirection_service_loc_id from doctor_servicelocation_setting where service_location_id=? and doctor_id=?
             ) as t2 on t1.id=t2.service_location_id`;
@@ -357,7 +358,8 @@ const doctorModel = {
         display_booking_timing?: string,
         prime_member_only_booking?: number,
         home_visit?: number,
-        redirection_service_loc_id?: number
+        redirection_service_loc_id?: number,
+        display_contact_numbers?: string
     }) => {
         if (params.emergency_booking_close && !params.booking_close_message) {
             return parameterMissingResponse("Please provide emergency booking close reason");
@@ -376,6 +378,11 @@ const doctorModel = {
         if (params.home_visit == 0 || params.home_visit == 1) {
             updateFields.push("home_visit=?");
             sqlParams.push(params.home_visit);
+        }
+        //allowed to be cleared, which puts the clinic's own number back on the public page
+        if (typeof params.display_contact_numbers !== 'undefined') {
+            updateFields.push("display_contact_numbers=?");
+            sqlParams.push(params.display_contact_numbers);
         }
         if (updateFields.length > 0) {
             q += updateFields.join(',') + " where id=? and doctor_id=? and clinic_id=?";
@@ -475,6 +482,14 @@ const doctorModel = {
             }
             //console.log(DB.build_query(q,sqlParams));
             await DB.query(q, sqlParams);
+        }
+        /* careipro.com renders the doctor page from the cached json and only falls back to the live
+           api while that file is missing, so a saved setting would otherwise sit unseen there until
+           something else rebuilt it. The doctor's own row carries the state and city the cache path
+           is built from, so it has to be read here. */
+        let doctor: any = await DB.get_row("select state,city from doctor where id=? and clinic_id=?", [doctor_id, clinic_id]);
+        if (doctor) {
+            clearDoctorDetailCache({ state: doctor.state, city: doctor.city, service_loc_id: service_loc_id });
         }
         return successResponse(null);
     },
@@ -999,24 +1014,28 @@ const doctorModel = {
                         sms_to_patient: false,
                         patient_support_contact_no: "",
                         sms_to_vendor: false,
+                        vendor_contact_no: "",
                         watcher_emails: []
                     },
                     offline_booking: {
                         sms_to_patient: false,
                         patient_support_contact_no: "",
                         sms_to_vendor: false,
+                        vendor_contact_no: "",
                         watcher_emails: []
                     },
                     booking_request: {
                         sms_to_patient: false,
                         patient_support_contact_no: "",
                         sms_to_vendor: false,
+                        vendor_contact_no: "",
                         watcher_emails: []
                     },
                     send_enquiry: {
                         sms_to_patient: false,
                         patient_support_contact_no: "",
                         sms_to_vendor: false,
+                        vendor_contact_no: "",
                         watcher_emails: []
                     }
                 }
@@ -1029,24 +1048,28 @@ const doctorModel = {
             sms_to_patient?: boolean,
             patient_support_contact_no?: string,
             sms_to_vendor?: boolean,
+            vendor_contact_no?: string,
             watcher_emails?: string[]
         },
         offline_booking?: {
             sms_to_patient?: boolean,
             patient_support_contact_no?: string,
             sms_to_vendor?: boolean,
+            vendor_contact_no?: string,
             watcher_emails?: string[]
         },
         booking_request?: {
             sms_to_patient?: boolean,
             patient_support_contact_no?: string,
             sms_to_vendor?: boolean,
+            vendor_contact_no?: string,
             watcher_emails?: string[]
         },
         send_enquiry?: {
             sms_to_patient?: boolean,
             patient_support_contact_no?: string,
             sms_to_vendor?: boolean,
+            vendor_contact_no?: string,
             watcher_emails?: string[]
         }
     }) => {
@@ -1061,24 +1084,28 @@ const doctorModel = {
                                 sms_to_patient: params.online_booking?.sms_to_patient ?? settings.sms_email_settings?.online_booking?.sms_to_patient ?? false,
                                 patient_support_contact_no: params.online_booking?.patient_support_contact_no ?? settings.sms_email_settings?.online_booking?.patient_support_contact_no ?? "",
                                 sms_to_vendor: params.online_booking?.sms_to_vendor ?? settings.sms_email_settings?.online_booking?.sms_to_vendor ?? false,
+                                vendor_contact_no: params.online_booking?.vendor_contact_no ?? settings.sms_email_settings?.online_booking?.vendor_contact_no ?? "",
                                 watcher_emails: params.online_booking?.watcher_emails ?? settings.sms_email_settings?.online_booking?.watcher_emails ?? []
                             },
                             offline_booking: {
                                 sms_to_patient: params.offline_booking?.sms_to_patient ?? settings.sms_email_settings?.offline_booking?.sms_to_patient ?? false,
                                 patient_support_contact_no: params.offline_booking?.patient_support_contact_no ?? settings.sms_email_settings?.offline_booking?.patient_support_contact_no ?? "",
                                 sms_to_vendor: params.offline_booking?.sms_to_vendor ?? settings.sms_email_settings?.offline_booking?.sms_to_vendor ?? false,
+                                vendor_contact_no: params.offline_booking?.vendor_contact_no ?? settings.sms_email_settings?.offline_booking?.vendor_contact_no ?? "",
                                 watcher_emails: params.offline_booking?.watcher_emails ?? settings.sms_email_settings?.offline_booking?.watcher_emails ?? []
                             },
                             booking_request: {
                                 sms_to_patient: params.booking_request?.sms_to_patient ?? settings.sms_email_settings?.booking_request?.sms_to_patient ?? false,
                                 patient_support_contact_no: params.booking_request?.patient_support_contact_no ?? settings.sms_email_settings?.booking_request?.patient_support_contact_no ?? "",
                                 sms_to_vendor: params.booking_request?.sms_to_vendor ?? settings.sms_email_settings?.booking_request?.sms_to_vendor ?? false,
+                                vendor_contact_no: params.booking_request?.vendor_contact_no ?? settings.sms_email_settings?.booking_request?.vendor_contact_no ?? "",
                                 watcher_emails: params.booking_request?.watcher_emails ?? settings.sms_email_settings?.booking_request?.watcher_emails ?? []
                             },
                             send_enquiry: {
                                 sms_to_patient: params.send_enquiry?.sms_to_patient ?? settings.sms_email_settings?.send_enquiry?.sms_to_patient ?? false,
                                 patient_support_contact_no: params.send_enquiry?.patient_support_contact_no ?? settings.sms_email_settings?.send_enquiry?.patient_support_contact_no ?? "",
                                 sms_to_vendor: params.send_enquiry?.sms_to_vendor ?? settings.sms_email_settings?.send_enquiry?.sms_to_vendor ?? false,
+                                vendor_contact_no: params.send_enquiry?.vendor_contact_no ?? settings.sms_email_settings?.send_enquiry?.vendor_contact_no ?? "",
                                 watcher_emails: params.send_enquiry?.watcher_emails ?? settings.sms_email_settings?.send_enquiry?.watcher_emails ?? []
                             }
                         }

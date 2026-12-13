@@ -116,6 +116,12 @@ const dynamicPageSettingsModel = {
             if (updateData.vertical !== undefined) {
                 updateFields.vertical = updateData.vertical;
             }
+            if (updateData.state !== undefined) {
+                updateFields.state = updateData.state.toLowerCase();
+            }
+            if (updateData.city !== undefined) {
+                updateFields.city = updateData.city.toLowerCase();
+            }
             if (updateData.seo_url !== undefined) {
                 updateFields.seo_url = updateData.seo_url;
             }

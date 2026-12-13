@@ -1,5 +1,6 @@
 import { ILoggedinEmpInfo } from '../../types';
 import { get_current_datetime } from '../../services/datetime';
+import { clearDoctorDetailCache } from '../../services/cache-file';
 import { Iresponse, unauthorizedResponse, successResponse, internalServerError } from '../../services/response';
 import { doctorprofileChangeLogModel } from '../../mongo-schema/coll_doctor_tbl_change_log';
 import { clinicprofileChangeLogModel } from '../../mongo-schema/coll_clinic_tbl_chnage_logs';
@@ -116,7 +117,8 @@ const clinicModel = {
         sample_home_collection?:number,
         sample_home_collection_charge?:number,
         partner_with?:string|null,
-        established_year?:number|null
+        established_year?:number|null,
+        display_contact_numbers?:string
 
     }) => {
         try {
@@ -284,7 +286,17 @@ const clinicModel = {
                 //empty input clears the column rather than writing 0
                 sql_params.push(params.established_year || null);
             }
+            if (typeof params.display_contact_numbers !== 'undefined') {
+                updateFields.push("display_contact_numbers=?");
+                //allowed to be cleared, which puts the clinic's own contact no back on the public pages
+                sql_params.push(params.display_contact_numbers);
+            }
             if (updateFields.length > 0) {
+                /* stamped alongside whatever changed, so the clinics list can say when a record was
+                   last touched. Nothing wrote this column before, which is why every row carried
+                   null until now. */
+                updateFields.push("last_update_time=?");
+                sql_params.push(get_current_datetime());
                 q += updateFields.join(',');
                 q += " where id=? and branch_id=?";
                 sql_params.push(params.clinic_id, branch_id);
@@ -293,6 +305,9 @@ const clinicModel = {
             if(params.location_lat && params.location_lng){
                 await DB.query("update doctor_service_location set location_lat=?,location_lng=? where clinic_id=?", [params.location_lat, params.location_lng, params.clinic_id]);
             }
+            /* no cache clearing here on purpose: careipro.com holds the clinic page and its doctors'
+               pages in cached json, and a staff member clears those by hand from the cache page once
+               the clinic's details are settled, rather than this save dropping them every time. */
             return successResponse({}, "Updated Successfully");
         } catch (err: any) {
             return internalServerError(err.message)
@@ -351,7 +366,7 @@ const clinicModel = {
     }
 }
 export const getDoctors = async (branch_id: number, clinic_id: number) => {
-    let rows: any = await DB.get_rows("select t1.id as service_loc_id,t1.service_charge as consulting_fee,doctor.id,doctor.name,doctor.gender,doctor.experience,doctor.image,doctor.position,doctor.rating,doctor.active,doctor.clinic_id,doctor.business_type,group_concat(spl.name SEPARATOR ', ') as specialist from (SELECT * FROM `doctor_service_location` WHERE  clinic_id=?) as t1 join (select * from doctor where branch_id=? and clinic_id=?) as doctor on t1.`doctor_id`=doctor.id left join service_location_specialization as slp on t1.id=slp.service_location left join specialists as spl on slp.specialist_id=spl.id group by t1.id", [clinic_id, branch_id, clinic_id]);
+    let rows: any = await DB.get_rows("select t1.id as service_loc_id,t1.service_charge as consulting_fee,t1.profile_last_update_time,doctor.id,doctor.name,doctor.gender,doctor.experience,doctor.image,doctor.position,doctor.rating,doctor.active,doctor.clinic_id,doctor.business_type,group_concat(spl.name SEPARATOR ', ') as specialist from (SELECT * FROM `doctor_service_location` WHERE  clinic_id=?) as t1 join (select * from doctor where branch_id=? and clinic_id=?) as doctor on t1.`doctor_id`=doctor.id left join service_location_specialization as slp on t1.id=slp.service_location left join specialists as spl on slp.specialist_id=spl.id group by t1.id", [clinic_id, branch_id, clinic_id]);
     let activeDoctors = [];
     let inActiveDoctors = [];
     let unApprovedDoctors = [];
@@ -547,6 +562,104 @@ export const changeDoctorActiveStatus = async (params: TchangeDoctorActiveStatus
             return successResponse({ active: 0 }, "Doctor profile de-activated Successfully")
         }
 
+    } catch (err: any) {
+        return unauthorizedResponse(err.message)
+    }
+}
+export const markDoctorProfileUpToDate = async (params: approveDoctorParams): Promise<Iresponse<{ profile_last_update_time: string } | null>> => {
+    try {
+        let doctor: any = await DB.get_row("select doctor.id,doctor.branch_id,doctor.state,doctor.city from (select id,branch_id,state,city from doctor where id=?) as doctor join (select id,doctor_id from doctor_service_location where id=? and doctor_id=? and clinic_id=?) as dsl on doctor.id=dsl.doctor_id", [params.doctor_id, params.service_location_id, params.doctor_id, params.clinic_id]);
+        if (!doctor) {
+            throw new Error("doctor doesn't exist");
+        }
+        if (doctor.branch_id !== params.emp_info.branch_id) {
+            throw new Error("you are not authorised to update other branch doctor");
+        }
+        let now = get_current_datetime();
+        await DB.query("update doctor_service_location set profile_last_update_time=? where id=? and doctor_id=? and clinic_id=?", [now, params.service_location_id, params.doctor_id, params.clinic_id]);
+        clearDoctorDetailCache({ state: doctor.state, city: doctor.city, service_loc_id: params.service_location_id });
+        let logdocument = await doctorprofileChangeLogModel.findOne({
+            doctor_id: params.doctor_id,
+            service_loc_id: params.service_location_id,
+            clinic_id: params.clinic_id
+        }).exec();
+        let activitylog = {
+            activity: "profile_marked_uptodate",
+            activity_by: "branch_employee",
+            activity_time: now,
+            log_message: 'Doctor profile marked up to date',
+            emp_info: {
+                emp_id: params.emp_info.id,
+                emp_code: params.emp_info.emp_code,
+                branch_id: params.emp_info.branch_id,
+                department_id: params.emp_info.department_id,
+                first_name: params.emp_info.first_name,
+            }
+        };
+        if (logdocument) {
+            logdocument.updateOne({
+                $push: {
+                    activity_log: activitylog
+                }
+            }).exec();
+        } else {
+            logdocument = new doctorprofileChangeLogModel({
+                doctor_id: params.doctor_id,
+                clinic_id: params.clinic_id,
+                service_loc_id: params.service_location_id,
+                activity_log: [activitylog]
+            });
+            logdocument.save();
+        }
+        return successResponse({ profile_last_update_time: now }, "Doctor profile marked up to date")
+    } catch (err: any) {
+        return unauthorizedResponse(err.message)
+    }
+}
+/* stamps the clinic record as checked, the way the doctor cards mark a profile up to date. Only
+   last_update_time moves: this says a staff member has been over the details, so nothing about the
+   clinic itself changes and no public cache is touched. */
+export const markClinicUpToDate = async (params: { clinic_id: number, emp_info: ILoggedinEmpInfo }): Promise<Iresponse<{ last_update_time: string } | null>> => {
+    try {
+        let clinic = await DB.get_row<{ id: number, branch_id: number }>("select id,branch_id from clinics where id=?", [params.clinic_id]);
+        if (!clinic) {
+            throw new Error("clinic doesn't exist");
+        }
+        if (clinic.branch_id !== params.emp_info.branch_id) {
+            throw new Error("you are not authorised to update other branch clinic");
+        }
+        let now = get_current_datetime();
+        await DB.query("update clinics set last_update_time=? where id=?", [now, params.clinic_id]);
+        let logdocument = await clinicprofileChangeLogModel.findOne({
+            clinic_id: params.clinic_id
+        }).exec();
+        let activitylog = {
+            activity: "details_marked_uptodate",
+            activity_by: "branch_employee",
+            activity_time: now,
+            log_message: 'Clinic details marked up to date',
+            emp_info: {
+                emp_id: params.emp_info.id,
+                emp_code: params.emp_info.emp_code,
+                branch_id: params.emp_info.branch_id,
+                department_id: params.emp_info.department_id,
+                first_name: params.emp_info.first_name,
+            }
+        };
+        if (logdocument) {
+            logdocument.updateOne({
+                $push: {
+                    activity_log: activitylog
+                }
+            }).exec();
+        } else {
+            logdocument = new clinicprofileChangeLogModel({
+                clinic_id: params.clinic_id,
+                activity_log: [activitylog]
+            });
+            logdocument.save();
+        }
+        return successResponse({ last_update_time: now }, "Clinic details marked up to date")
     } catch (err: any) {
         return unauthorizedResponse(err.message)
     }

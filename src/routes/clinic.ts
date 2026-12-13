@@ -34,6 +34,8 @@ clinicRoutes.post('/save-doctor-info',[apiRateLimit(10,60)],handelError(clinicCo
 clinicRoutes.post('/update-doctor-profile-pic',[apiRateLimit(1,5),parseFormData],handelError(clinicController.updateDoctorProfilePic));
 clinicRoutes.post('/approve-doctor',[apiRateLimit(1,3),employeeValidation(1)],handelError(clinicController.approveDoctor));
 clinicRoutes.post('/change-doctor-active-status',[apiRateLimit(1,3),employeeValidation(1)],handelError(clinicController.changeDoctorActiveStatus));
+clinicRoutes.post('/mark-doctor-profile-uptodate',[apiRateLimit(1,3),employeeValidation(1)],handelError(clinicController.markDoctorProfileUpToDate));
+clinicRoutes.post('/mark-clinic-uptodate',[apiRateLimit(1,3),employeeValidation(1)],handelError(clinicController.markClinicUpToDate));
 clinicRoutes.get('/clinic-banners',[apiRateLimit(1,3)],handelError(clinicController.clinicBanners));
 clinicRoutes.post('/upload-clinic-banner',[apiRateLimit(1,5),parseFormData],handelError(clinicController.uploadClinicBanner));
 clinicRoutes.post('/upload-doctor-media',[apiRateLimit(1,5),parseFormData],handelError(clinicController.uploadDoctorMedia));

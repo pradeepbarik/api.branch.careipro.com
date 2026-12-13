@@ -247,6 +247,26 @@ const cacheController = {
             } else {
                 parameterMissingResponse("service_loc_id is required", res);
             }
+        } else if (req.query.cache_type === "dynamic_page") {
+            /* api.careipro.com writes this file as cache/pages/{page_type}_{page_id}.json
+               (see getCacheDir({dir:"pages"}) in api.careipro.com/src/helper/cache-file.ts),
+               on the same cache_directory this app points at. nothing cached yet is not a
+               failure - the next page view will just build it fresh. */
+            const page_type = req.query.page_type;
+            const page_id = req.query.page_id;
+            if (!page_type || !page_id) {
+                parameterMissingResponse("page_type and page_id are required", res);
+                return;
+            }
+            try {
+                let cacheFile = `${cache_directory}/pages/${(<string>page_type).toUpperCase()}_${page_id}.json`;
+                if (fs.existsSync(cacheFile)) {
+                    await fs.promises.unlink(cacheFile);
+                }
+            } catch (err) {
+                internalServerError("Something went wrong", res);
+                return
+            }
         } else if (req.query.cache_type === "medicine-store") {
             /* api.careipro.com builds this path with getCityCacheDir, which lowercases state and
                city and swaps the first space for "-". it holds one sub folder per market and

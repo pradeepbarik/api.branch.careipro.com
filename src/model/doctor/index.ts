@@ -64,10 +64,10 @@ const doctorModel = {
                 similar_business_sections: [],
                 faqs: [],
                 sms_email_settings: {
-                    online_booking: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",watcher_emails:[]},
-                    offline_booking: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",watcher_emails:[]},
-                    booking_request: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",watcher_emails:[]},
-                    send_enquiry: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",watcher_emails:[]},
+                    online_booking: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",vendor_contact_no: "",watcher_emails:[]},
+                    offline_booking: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",vendor_contact_no: "",watcher_emails:[]},
+                    booking_request: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",vendor_contact_no: "",watcher_emails:[]},
+                    send_enquiry: {sms_to_patient: false,sms_to_vendor: false,patient_support_contact_no: "",vendor_contact_no: "",watcher_emails:[]},
                 }
             })
             DB.query("insert into doctor_detail set doctor_id=?,register_time=?,register_by='employee',register_by_id=?,other_information=?", [doctor_id, now, emp_info.id, params.other_information||""]);

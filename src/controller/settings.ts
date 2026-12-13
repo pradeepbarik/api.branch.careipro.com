@@ -242,8 +242,9 @@ const requestParams = {
     }),
     uploadPageImage: Joi.object({
         page_id: Joi.string().required(),
-        altText: Joi.string().required(), 
-        aspectRatio: Joi.string().required()
+        altText: Joi.string().required(),
+        aspectRatio: Joi.string().required(),
+        addToGallery: Joi.string().valid('true', 'false').optional()
     })
 }
 const settingsController = {
@@ -498,6 +499,13 @@ const settingsController = {
         } catch (err: any) {
             internalServerError(err.message, res);
             return
+        }
+        // an image embedded inline in a section's rich-text content (addToGallery=false) only
+        // needs the file on disk and its name back - it must not also be pushed onto the page's
+        // own `images` gallery, or it renders twice: once in the page's image strip, once in the section.
+        if (body.addToGallery === 'false') {
+            res.status(200).json(successResponse({ image: image_name }, "Image uploaded successfully"));
+            return;
         }
         let data = await dynamicPageSettingsModel.addPageImage({
             page_id: body.page_id,
