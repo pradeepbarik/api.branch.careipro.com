@@ -18,7 +18,7 @@ const taskManagementModel = {
     }) => {
         let now = moment(get_current_datetime()).toDate(); // Get current date as Date object directly
         const TasksModel = getTasksModel();
-        await new TasksModel({
+        const created = await new TasksModel({
             branch_id: parseInt(params.branch_id.toString()),
             task_type: params.task_type,
             parent_task_id: params.parent_task_id ? new Types.ObjectId(params.parent_task_id) : null,
@@ -37,7 +37,9 @@ const taskManagementModel = {
                 activity_by: { emp_id: params.created_by.emp_id, name: params.created_by.name }
             }]
         }).save();
-        return successResponse({}, "Task created successfully");
+        //the id is returned so a caller can go straight to the task it just made; the mobile create
+        //screen does. Adding a field is backward compatible - the desktop form ignores the data.
+        return successResponse({ task_id: String(created._id) }, "Task created successfully");
     },
     assignTaskEmployee: async (params: {
         logged_in_emp_id: number;

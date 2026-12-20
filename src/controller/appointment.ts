@@ -229,7 +229,7 @@ const appointmentController = {
             return unauthorizedResponse("Something went wrong", res)
         }
         let today = get_current_datetime(true);
-        let rows = await DB.get_rows("select clinics.name as clinic_name,doctor.name as doctor_name,t1.* from (select doctor_id,clinic_id,count(1) as total_booking,sum(if(booked_through='online',1,0)) as online,sum(if(booked_through!='online',1,0)) as offline,sum(if(status='waiting',1,0)) as booking_request,sum(if(follow_up_status='pending',1,0)) as pending_followup from booking where city=? and date(booking_time)=? group by doctor_id,clinic_id) as t1 join doctor on t1.doctor_id=doctor.id left join clinics on t1.clinic_id=clinics.id order by t1.total_booking", [tokenInfo.bd, today]);
+        let rows = await DB.get_rows("select clinics.name as clinic_name,doctor.name as doctor_name,t1.* from (select doctor_id,clinic_id,count(1) as total_booking,sum(if(booked_through='online',1,0)) as online,sum(if(booked_through!='online',1,0)) as offline,sum(if(status='waiting',1,0)) as booking_request,sum(if(follow_up_status in ('pending','viewed'),1,0)) as pending_followup from booking where city=? and date(booking_time)=? group by doctor_id,clinic_id) as t1 join doctor on t1.doctor_id=doctor.id left join clinics on t1.clinic_id=clinics.id order by t1.total_booking", [tokenInfo.bd, today]);
         return res.json(successResponse(rows, "Today's booked appointments"));
     },
     getTodaysPatientsDoctorList: async (req: Request, res: Response) => {
@@ -238,7 +238,7 @@ const appointmentController = {
             return unauthorizedResponse("Something went wrong", res)
         }
         let date = req.query.date ? <string>req.query.date : get_current_datetime(true);
-        let rows = await DB.get_rows("select clinics.name as clinic_name,doctor.name as doctor_name,t1.* from (select doctor_id,clinic_id,count(1) as total_booking,sum(if(booked_through='online',1,0)) as online,sum(if(booked_through!='online',1,0)) as offline,sum(if(status='waiting',1,0)) as booking_request,sum(if(follow_up_status='pending',1,0)) as pending_followup from booking where city=? and date(consult_date)=? group by doctor_id,clinic_id) as t1 join doctor on t1.doctor_id=doctor.id join clinics on t1.clinic_id=clinics.id order by t1.total_booking", [tokenInfo.bd, date]);
+        let rows = await DB.get_rows("select clinics.name as clinic_name,doctor.name as doctor_name,t1.* from (select doctor_id,clinic_id,count(1) as total_booking,sum(if(booked_through='online',1,0)) as online,sum(if(booked_through!='online',1,0)) as offline,sum(if(status='waiting',1,0)) as booking_request,sum(if(follow_up_status in ('pending','viewed'),1,0)) as pending_followup from booking where city=? and date(consult_date)=? group by doctor_id,clinic_id) as t1 join doctor on t1.doctor_id=doctor.id join clinics on t1.clinic_id=clinics.id order by t1.total_booking", [tokenInfo.bd, date]);
         return res.json(successResponse(rows, "Today's booked appointments"));
     },
     getAppointmentsDashboard: async (req: Request, res: Response) => {
@@ -266,7 +266,7 @@ const appointmentController = {
             ifnull(sum(if(status in (${BOOKING_STATUS.cancelled.map(() => '?').join(',')}),1,0)),0) as cancelled,
             ifnull(sum(if(status='${BOOKING_STATUS.no_show}',1,0)),0) as no_show,
             ifnull(sum(if(status='${BOOKING_STATUS.booking_request}',1,0)),0) as booking_requests_pending,
-            ifnull(sum(if(follow_up_status='pending',1,0)),0) as pending_followups
+            ifnull(sum(if(follow_up_status in ('pending','viewed'),1,0)),0) as pending_followups
             from booking where city=? and date(booking_time) between ? and ?`;
 
         const [totals, previous_totals, day_wise, hour_wise, top_doctors] = await Promise.all([
@@ -491,7 +491,7 @@ const appointmentController = {
     addFollowUpLog: async (req: Request, res: Response) => {
         const validation: ValidationResult = Joi.object({
             booking_id: Joi.number().required(),
-            follow_up_status: Joi.string().valid('pending', 'done', 'recall', 'call_not_received', 'invalid_contact_no', 'not_required').required(),
+            follow_up_status: Joi.string().valid('pending', 'done', 'recall', 'call_not_received', 'invalid_contact_no', 'not_required', 'viewed').required(),
             follow_up_note: Joi.string().allow("")
         }).validate(req.body);
         if (validation.error) {

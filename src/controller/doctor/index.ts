@@ -85,7 +85,16 @@ const doctorController = {
             q += " and partner_type=?";
             sqlParams.push(<string>req.query.partner_type);
         }
-        let rows = await DB.get_rows("select doctors.*,t2.id as service_location_id,t2.clinic as clinic_name,t2.service_charge,t2.site_service_charge,t3.payment_type,t3.book_by,t3.enable_enquiry,t3.show_patients_feedback from (" + q + ") as doctors join doctor_service_location as t2 on doctors.id=t2.doctor_id left join doctor_servicelocation_setting as t3 on t2.id=t3.service_location_id", sqlParams);
+        /* Specialists are per service location (service_location_specialization), so a doctor sitting at
+           two clinics can be listed under different specialists at each. Read as correlated subqueries
+           rather than a join + group by: the outer select is "doctors.*", which ONLY_FULL_GROUP_BY would
+           reject once a row-multiplying join is added. */
+        /* Both lists are ordered by specialist_id so the nth id is the nth name. Names are joined with
+           "||" because a specialist name can itself hold a comma (id 54 is "Ear,Nose,Throat"), which
+           would make a comma separated list impossible to split back apart. */
+        const specialistIdsSubQuery = "(select group_concat(sls.specialist_id order by sls.specialist_id) from service_location_specialization as sls where sls.service_location=t2.id) as specialist_ids";
+        const specialistNamesSubQuery = "(select group_concat(s.name order by sls.specialist_id separator '||') from service_location_specialization as sls join specialists as s on sls.specialist_id=s.id where sls.service_location=t2.id) as specialist_names";
+        let rows = await DB.get_rows("select doctors.*,t2.id as service_location_id,t2.clinic as clinic_name,t2.service_charge,t2.site_service_charge,t2.profile_last_update_time," + specialistIdsSubQuery + "," + specialistNamesSubQuery + ",t3.payment_type,t3.book_by,t3.enable_enquiry,t3.show_patients_feedback from (" + q + ") as doctors join doctor_service_location as t2 on doctors.id=t2.doctor_id left join doctor_servicelocation_setting as t3 on t2.id=t3.service_location_id", sqlParams);
         res.json(successResponse(rows, "doctors list fetched successfully"));
     },
     addNewDoctor: async (req: FormdataRequest, res: Response) => {

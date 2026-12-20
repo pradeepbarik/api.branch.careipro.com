@@ -6,6 +6,7 @@ import {
     saveEmployeeDutySettings, listDutySettings, getEmployeeDutySettings, TMarkedByInfo
 } from '../../model/attendance';
 import { applyLeave, myLeaves, leaveRequests, reviewLeave } from '../../model/leave';
+import { isBranchManagerOf } from '../../model/employee-branch';
 import { get_current_datetime, moment } from '../../services/datetime';
 import { ILoggedinEmpInfo } from '../../types';
 
@@ -77,15 +78,16 @@ const employeeOf = (res: Response) => res.locals.emp_info as ILoggedinEmpInfo;
 
 /**
  * The branch manager is the admin of this module, they approve leave, set the duty rules and read
- * the attendance of everyone in their branch. Read from the employee row on every request rather
- * than from the token, so a change of manager takes effect without waiting for a fresh login.
+ * the attendance of everyone in their branch. Read from the branch assignment on every request
+ * rather than from the token, so a change of manager takes effect without waiting for a fresh
+ * login, and so a manager of several branches is admin of the one they are switched to only.
  */
 const isBranchManager = async (emp_info: ILoggedinEmpInfo) => {
-    const employee: any = await DB.get_row(
-        "select is_branch_manager from employee where id=? and branch_id=?",
-        [emp_info.id, emp_info.branch_id]
-    );
-    return employee?.is_branch_manager === 1;
+    //Read from the branch assignment, because one person can manage several branches: the question
+    //is always "do they manage the branch this request acts in", never "are they a manager
+    //somewhere". emp_info.branch_id is the branch of the active session, so a manager of A and B
+    //administers exactly the one they have switched to and sees nothing of the other.
+    return isBranchManagerOf(emp_info.id, emp_info.branch_id);
 }
 
 //the name kept on a record so it still reads correctly after the manager changes

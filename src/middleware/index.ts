@@ -3,7 +3,8 @@ import moment from 'moment';
 import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import formidable, { Files } from 'formidable';
-import { rateLimitErrorResponse, unauthorizedResponse, internalServerError } from '../services/response';
+import { rateLimitErrorResponse, unauthorizedResponse, internalServerError, forbiddenResponse } from '../services/response';
+import { deviceAccessBlock } from '../model/employee-device';
 import { decrypt } from '../services/encryption';
 import { get_current_datetime } from '../services/datetime';
 import { ILoggedinEmpInfo, ITokenInfo, FormdataRequest } from '../types';
@@ -70,7 +71,14 @@ export const checkTokenExist = (req: Request, res: Response, next: NextFunction)
         unauthorizedResponse("permission denied! Please login to access", res);
     }
 }
-export const employeeValidation = (level: number = 0) => {// level 0 = just employee or not,1= active or not
+/**
+ * @param level 0 = just employee or not, 1 = active or not
+ * @param skipDeviceCheck let the request through even when the employee's device is not allowed in
+ *   this branch. Only for the handful of routes that must keep working while blocked - the ones
+ *   that raise an access request and read its state - since without them a blocked employee is shut
+ *   out of the very screen that would unblock them. Everything else is gated by default.
+ */
+export const employeeValidation = (level: number = 0, skipDeviceCheck: boolean = false) => {
     return async (req: Request, res: Response, next: NextFunction) => {
         const { tokenInfo } = res.locals;
         try {
@@ -78,26 +86,46 @@ export const employeeValidation = (level: number = 0) => {// level 0 = just empl
                 unauthorizedResponse("invalid api key", res);
                 return;
             }
-            let employee: any = await DB.get_row("select id,first_name,last_name,emp_code,branch_id,department_id,status from employee where id=? and emp_code=? and branch_id=? and department_id=?", [tokenInfo.eid, tokenInfo.ec, tokenInfo.bid, tokenInfo.did]);
+            //The branch in the token is checked against employee_branch rather than against
+            //employee.branch_id, because an employee may be assigned to several branches and the
+            //token is minted for whichever one they signed in to or switched to. The check is
+            //relaxed, not dropped: it is still what stops a token being used in a branch the
+            //employee holds no assignment in, and - since it is re-read on every request - what
+            //revokes access the moment an assignment is removed.
+            let employee: any = await DB.get_row("select employee.id,employee.first_name,employee.last_name,employee.emp_code,employee.department_id,employee.status,employee_branch.branch_id,employee_branch.allowed_device from employee join employee_branch on employee_branch.emp_id=employee.id and employee_branch.status='active' where employee.id=? and employee.emp_code=? and employee_branch.branch_id=? and employee.department_id=?", [tokenInfo.eid, tokenInfo.ec, tokenInfo.bid, tokenInfo.did]);
             if (employee) {
                 const empinfo: ILoggedinEmpInfo = {
+                    //the branch this request acts in, i.e. the one the token was minted for, not
+                    //necessarily the employee's home branch
                     id: employee.id,
                     first_name: employee.first_name,
                     emp_code: employee.emp_code,
                     branch_id: employee.branch_id,
-                    department_id: employee.department_id
+                    department_id: employee.department_id,
+                    device_id: tokenInfo.dv,
+                    allowed_device: employee.allowed_device || 'any'
                 };
-                if (level === 1) {
-                    if (employee.status === 'active') {
-                        res.locals.emp_info = empinfo;
-                        next()
-                    } else {
-                        unauthorizedResponse("Loggedin employee status is in-active", res);
-                    }
-                } else {
-                    res.locals.emp_info = empinfo;
-                    next()
+                if (level === 1 && employee.status !== 'active') {
+                    unauthorizedResponse("Loggedin employee status is in-active", res);
+                    return;
                 }
+                if (!skipDeviceCheck) {
+                    const block = await deviceAccessBlock({
+                        emp_id: empinfo.id,
+                        branch_id: empinfo.branch_id,
+                        device_id: empinfo.device_id || '',
+                        allowed_device: empinfo.allowed_device || 'any',
+                    });
+                    if (block) {
+                        //403 rather than 401 on purpose: the frontend logs out on 401, and they need
+                        //to stay signed in to ask their manager for access
+                        const { message, ...detail } = block;
+                        forbiddenResponse(message, detail, res);
+                        return;
+                    }
+                }
+                res.locals.emp_info = empinfo;
+                next();
             } else {
                 unauthorizedResponse("invalid employee info", res);
             }

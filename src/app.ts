@@ -46,7 +46,9 @@ APP.use('/enquiry', [xApiKeyValidation], enquiryRoutes);
 APP.use('/commonapi', [xApiKeyValidation], commonapiRoutes)
 APP.use('/report', [xApiKeyValidation], reportRouter);
 APP.use("/tasks",[xApiKeyValidation],tasksRouter);
-APP.use("/notes",notesRouter);
+//xApiKeyValidation decodes the key into res.locals.tokenInfo; without it employeeValidation on the
+//notes routes has no identity to work from and rejects every request as "invalid api key"
+APP.use("/notes",[xApiKeyValidation],notesRouter);
 APP.use("/employee",[xApiKeyValidation],employeeRouter);
 APP.use("/appointments",[xApiKeyValidation],AppointmentsRouter);
 APP.use("/medicine",[xApiKeyValidation],medicineRoutes);

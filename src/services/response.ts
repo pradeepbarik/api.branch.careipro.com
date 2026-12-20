@@ -10,7 +10,8 @@ const responseCode = {
     NOT_ACCEPTABLE:406,
     PARAMETER_MISSING: 400,
     RATELIMIT_ERROR: 429,
-    UNAUTHORIZED_ERROR: 401
+    UNAUTHORIZED_ERROR: 401,
+    FORBIDDEN: 403
 }
 export const successResponse = <T>(data: T, message: string = "success"): Iresponse<T> => {
     return {
@@ -27,6 +28,24 @@ export const unauthorizedResponse = (message: string = "unauthorized", res: Resp
     };
     if (res !== null) {
         res.status(responseCode.UNAUTHORIZED_ERROR).json(response)
+        return response;
+    }
+    return response;
+}
+/**
+ * Signed in, but not allowed to do this from here. Deliberately not 401: the frontend logs the
+ * employee out on a 401, and a device block has to leave them signed in so they can reach the
+ * screen that asks their manager for access. The payload carries why, so the UI can offer that
+ * instead of a dead end.
+ */
+export const forbiddenResponse = <T>(message: string, data: T, res: Response | null = null): Iresponse<T> => {
+    let response = {
+        code: responseCode.FORBIDDEN,
+        message: message,
+        data: data
+    };
+    if (res !== null) {
+        res.status(responseCode.FORBIDDEN).json(response);
         return response;
     }
     return response;
