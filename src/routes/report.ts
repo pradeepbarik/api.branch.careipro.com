@@ -6,6 +6,7 @@ import reportController from '../controller/report';
 import doctorAvailabilityController from '../controller/doctor-availability';
 import userFeedReportController from '../controller/user-feed-report';
 import siteErrorsReportController from '../controller/site-errors-report';
+import clinicPerformanceReportController from '../controller/clinic-performance-report';
 const reportRouter = Router();
 reportRouter.get('/doctor-availability', [apiRateLimit(10, 30)], handelError(doctorAvailabilityController.getDoctorAvailability));
 reportRouter.get("/business-listing-summary",[apiRateLimit(10,10)],handelError(reportController.businessListingSummary));
@@ -18,6 +19,7 @@ reportRouter.get("/site-traffic-dashboard",[apiRateLimit(10,30)],handelError(pag
 reportRouter.get("/site-errors",[apiRateLimit(10,30)],handelError(siteErrorsReportController.getSiteErrors));
 reportRouter.get("/clinic-user-feed",[apiRateLimit(10,30)],handelError(userFeedReportController.getClinicUserFeed));
 reportRouter.get("/clinic-traffic",[apiRateLimit(10,30)],handelError(pageVisiterController.getClinicTraffic));
+reportRouter.get("/clinic-performance-report",[apiRateLimit(10,30)],handelError(clinicPerformanceReportController.getClinicPerformanceReport));
 reportRouter.get("/generate-clinic-daily-report",[apiRateLimit(10,10)],handelError(reportController.generateClinicDailyReport));
 reportRouter.get("/generate-doctors-rating-review-report",[apiRateLimit(10,10)],handelError(reportController.generateRatingReviewReport));
 export default reportRouter;
